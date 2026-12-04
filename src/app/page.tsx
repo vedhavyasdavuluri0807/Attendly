@@ -1,19 +1,24 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowRight, GraduationCap, Hash, ShieldCheck, Sparkles, Users } from "lucide-react";
-import { getAuthenticatedProfile } from "@/lib/backend/student-service";
+import { ConfigWarningBanner } from "@/components/SystemStatusAlert";
+import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const profile = await getAuthenticatedProfile();
-  if (profile) {
+  const session = await getAuthenticatedSessionState();
+  if (session.profile) {
     redirect("/dashboard");
   }
 
   return (
     <main className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-indigo-50/40">
       <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:py-20">
+        {!session.configured && (
+          <ConfigWarningBanner missingEnvVars={session.missingEnvVars} />
+        )}
+
         <header className="flex items-center justify-between">
           <div className="flex items-center gap-2.5 font-bold text-slate-900">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">

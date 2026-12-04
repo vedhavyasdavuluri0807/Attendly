@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export async function GET(request: NextRequest) {
@@ -7,11 +8,18 @@ export async function GET(request: NextRequest) {
   const nextPath = searchParams.get("next") ?? "/dashboard";
   const safeNext = nextPath.startsWith("/") ? nextPath : "/dashboard";
 
-  if (code) {
-    const supabase = await createSupabaseServerClient();
-    const { error } = await supabase.auth.exchangeCodeForSession(code);
-    if (!error) {
-      return NextResponse.redirect(`${origin}${safeNext}`);
+  if (code && isSupabaseConfigured()) {
+    try {
+      const supabase = await createSupabaseServerClient();
+      const { error } = await supabase.auth.exchangeCodeForSession(code);
+      if (!error) {
+        return NextResponse.redirect(`${origin}${safeNext}`);
+      }
+    } catch (err) {
+      console.error(
+        "[Attendly auth callback] Failed to exchange code:",
+        err instanceof Error ? err.message : "Unknown error"
+      );
     }
   }
 

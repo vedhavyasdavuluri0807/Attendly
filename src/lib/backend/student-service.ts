@@ -1,5 +1,10 @@
+import { cookies } from "next/headers";
 import { BackendError } from "@/lib/backend/http";
-import { hasServiceRoleKey } from "@/lib/supabase/config";
+import {
+  getMissingSupabasePublicEnvVars,
+  hasServiceRoleKey,
+  isSupabaseConfigured,
+} from "@/lib/supabase/config";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   hasImmutableFieldMutation,
@@ -206,21 +211,98 @@ export async function logoutStudentAccount(): Promise<void> {
   await supabase.auth.signOut();
 }
 
+export interface AuthenticatedSessionState {
+  configured: boolean;
+  missingEnvVars: string[];
+  userId: string | null;
+  profile: StudentProfile | null;
+  errorMessage: string | null;
+}
+
+export async function getAuthenticatedSessionState(): Promise<AuthenticatedSessionState> {
+  const missingEnvVars = getMissingSupabasePublicEnvVars();
+  if (missingEnvVars.length > 0 || !isSupabaseConfigured()) {
+    return {
+      configured: false,
+      missingEnvVars,
+      userId: null,
+      profile: null,
+      errorMessage: `Missing or invalid Supabase environment variable(s): ${missingEnvVars.join(", ")}.`,
+    };
+  }
+
+  try {
+    const cookieStore = await cookies();
+    const hasSupabaseCookie = cookieStore
+      .getAll()
+      .some((cookie) => cookie.name.startsWith("sb-"));
+
+    if (!hasSupabaseCookie) {
+      return {
+        configured: true,
+        missingEnvVars: [],
+        userId: null,
+        profile: null,
+        errorMessage: null,
+      };
+    }
+
+    const supabase = await createSupabaseServerClient();
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser();
+
+    if (userError || !user) {
+      return {
+        configured: true,
+        missingEnvVars: [],
+        userId: null,
+        profile: null,
+        errorMessage: null,
+      };
+    }
+
+    const { data: profile, error: profileError } = await supabase
+      .from("profiles")
+      .select("*")
+      .eq("id", user.id)
+      .single();
+
+    if (profileError || !profile) {
+      return {
+        configured: true,
+        missingEnvVars: [],
+        userId: user.id,
+        profile: null,
+        errorMessage:
+          profileError?.message ?? "Student profile record was not found for this account.",
+      };
+    }
+
+    return {
+      configured: true,
+      missingEnvVars: [],
+      userId: user.id,
+      profile: profile as StudentProfile,
+      errorMessage: null,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to verify session state.";
+    console.error("[Attendly auth] Error resolving authenticated session:", message);
+    return {
+      configured: true,
+      missingEnvVars: [],
+      userId: null,
+      profile: null,
+      errorMessage: message,
+    };
+  }
+}
+
 export async function getAuthenticatedProfile(): Promise<StudentProfile | null> {
-  const supabase = await createSupabaseServerClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) return null;
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("id", user.id)
-    .single();
-
-  return (profile as StudentProfile) ?? null;
+  const state = await getAuthenticatedSessionState();
+  return state.profile;
 }
 
 export async function updateAuthenticatedProfile(

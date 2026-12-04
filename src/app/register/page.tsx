@@ -2,19 +2,24 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { GraduationCap } from "lucide-react";
 import { RegisterForm } from "@/components/RegisterForm";
-import { getAuthenticatedProfile } from "@/lib/backend/student-service";
+import { ConfigWarningBanner } from "@/components/SystemStatusAlert";
+import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
 
 export const dynamic = "force-dynamic";
 
 export default async function RegisterPage() {
-  const existing = await getAuthenticatedProfile();
-  if (existing) {
+  const session = await getAuthenticatedSessionState();
+  if (session.profile) {
     redirect("/dashboard");
   }
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10 sm:px-6">
       <div className="mx-auto max-w-2xl">
+        {!session.configured && (
+          <ConfigWarningBanner missingEnvVars={session.missingEnvVars} />
+        )}
+
         <div className="mb-8 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2 font-bold text-slate-900">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">

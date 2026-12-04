@@ -19,6 +19,8 @@ const mockFrom = vi.fn();
 const mockAdminFrom = vi.fn();
 
 vi.mock("@/lib/supabase/config", () => ({
+  getMissingSupabasePublicEnvVars: () => [],
+  isSupabaseConfigured: () => true,
   getSupabasePublicConfig: () => ({
     url: "https://example.supabase.co",
     anonKey: "anon-key",
