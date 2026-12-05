@@ -1,7 +1,7 @@
 "use client";
 
 import { memo } from "react";
-import { CheckCircle2, XCircle } from "lucide-react";
+import { CalendarOff, CheckCircle2, XCircle } from "lucide-react";
 import type { AttendanceStatus, SubjectWithStats } from "@/types/student";
 
 interface SubjectCardProps {
@@ -64,10 +64,10 @@ export const SubjectCard = memo(function SubjectCard({
         </button>
         <button
           type="button"
-          onClick={() => onLogAttendance(subject.id, "cancelled")}
+          onClick={() => onLogAttendance(subject.id, "holiday")}
           className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 active:scale-[0.98]"
         >
-          Cancelled
+          <CalendarOff className="h-3.5 w-3.5" /> Holiday
         </button>
       </div>
     </div>

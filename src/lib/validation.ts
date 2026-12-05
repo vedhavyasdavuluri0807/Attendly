@@ -146,3 +146,102 @@ export function hasImmutableFieldMutation(rawBody: Record<string, unknown>): str
   }
   return null;
 }
+
+export const attendanceStatusSchema = z.enum(["present", "absent", "holiday"], {
+  errorMap: () => ({ message: "Attendance status must be present, absent, or holiday." }),
+});
+
+export const sessionDateSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Session date must use YYYY-MM-DD format.");
+
+export const attendanceLogCreateSchema = z.object({
+  subject_id: z.string().uuid("Valid subject ID is required."),
+  status: attendanceStatusSchema,
+  session_date: sessionDateSchema.optional(),
+  notes: z
+    .string()
+    .trim()
+    .max(300, "Notes cannot exceed 300 characters.")
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
+});
+
+export const attendanceLogUpdateSchema = z.object({
+  id: z.string().uuid("Valid attendance log ID is required."),
+  status: attendanceStatusSchema,
+  notes: z
+    .string()
+    .trim()
+    .max(300, "Notes cannot exceed 300 characters.")
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
+});
+
+const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+
+export const timetableEntrySchema = z
+  .object({
+    weekday: z.coerce
+      .number({ invalid_type_error: "Weekday must be a number between 1 (Mon) and 6 (Sat)." })
+      .int()
+      .min(1, "Weekday must be between Monday (1) and Saturday (6).")
+      .max(6, "Weekday must be between Monday (1) and Saturday (6)."),
+    subject_id: z
+      .string()
+      .uuid("Invalid subject selection.")
+      .optional()
+      .nullable()
+      .transform((v) => v ?? null),
+    subject_name: z
+      .string({ required_error: "Subject or break name is required." })
+      .trim()
+      .min(1, "Subject or break name is required.")
+      .max(120, "Subject or break name cannot exceed 120 characters."),
+    entry_type: z.enum(["class", "break"]).default("class"),
+    faculty_name: z
+      .string()
+      .trim()
+      .max(120, "Faculty name cannot exceed 120 characters.")
+      .optional()
+      .nullable()
+      .transform((v) => (v && v.length > 0 ? v : null)),
+    classroom: z
+      .string()
+      .trim()
+      .max(60, "Classroom cannot exceed 60 characters.")
+      .optional()
+      .nullable()
+      .transform((v) => (v && v.length > 0 ? v : null)),
+    start_time: z
+      .string({ required_error: "Start time is required." })
+      .trim()
+      .regex(HHMM_REGEX, "Start time must be in HH:MM format.")
+      .transform((v) => v.slice(0, 5)),
+    end_time: z
+      .string({ required_error: "End time is required." })
+      .trim()
+      .regex(HHMM_REGEX, "End time must be in HH:MM format.")
+      .transform((v) => v.slice(0, 5)),
+    notes: z
+      .string()
+      .trim()
+      .max(300, "Notes cannot exceed 300 characters.")
+      .optional()
+      .nullable()
+      .transform((v) => (v && v.length > 0 ? v : null)),
+  })
+  .refine(
+    (data) => {
+      const [sh, sm] = data.start_time.split(":").map(Number);
+      const [eh, em] = data.end_time.split(":").map(Number);
+      return eh! * 60 + em! > sh! * 60 + sm!;
+    },
+    {
+      message: "End time must be after start time.",
+      path: ["end_time"],
+    }
+  );

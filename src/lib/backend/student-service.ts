@@ -8,25 +8,35 @@ import {
   isSupabaseConfigured,
 } from "@/lib/supabase/config";
 import { createSupabaseAdminClient, createSupabaseServerClient } from "@/lib/supabase/server";
+import { buildSubjectsWithStats } from "@/lib/attendance";
+import { findOverlappingTimetableEntry, normalizeTimeHHMM, sortTimetableEntries } from "@/lib/timetable";
 import {
+  attendanceLogCreateSchema,
+  attendanceLogUpdateSchema,
   hasImmutableFieldMutation,
   normalizeCollegeName,
   normalizeEmail,
   normalizeRollNumber,
   profileUpdateSchema,
   registrationSchema,
+  timetableEntrySchema,
 } from "@/lib/validation";
 import type {
+  AttendanceLogRecord,
   AttendanceStatus,
   PublicStudentDirectoryEntry,
   StudentProfile,
+  SubjectRecord,
   SubjectWithStats,
+  TimetableEntry,
 } from "@/types/student";
 
 const PROFILE_COLUMNS =
   "id, attendly_id, college_roll_number, email, full_name, college_name, course, branch, batch_year, current_semester, phone_number, avatar_url, created_at, updated_at";
 const SUBJECT_COLUMNS = "id, student_id, code, name, target_percentage";
-const ATTENDANCE_LOG_COLUMNS = "id, subject_id, session_date, status, created_at";
+const ATTENDANCE_LOG_COLUMNS = "id, subject_id, session_date, status, notes, created_at";
+const TIMETABLE_COLUMNS =
+  "id, student_id, weekday, subject_id, subject_name, entry_type, faculty_name, classroom, start_time, end_time, notes, created_at, updated_at";
 
 function mapPgError(error: { code?: string; message?: string }): BackendError {
   const msg = error.message ?? "Database error.";
@@ -48,64 +58,6 @@ function mapPgError(error: { code?: string; message?: string }): BackendError {
     return new BackendError("Duplicate record conflict.", 409, "CONFLICT");
   }
   return new BackendError(msg, 400, "DATABASE_ERROR");
-}
-
-function buildSubjectsWithStats(
-  subjects: Array<{
-    id: string;
-    student_id: string;
-    code: string;
-    name: string;
-    target_percentage: number;
-  }>,
-  logs: Array<{
-    id: string;
-    subject_id: string;
-    session_date: string;
-    status: string;
-  }>
-): SubjectWithStats[] {
-  const logsBySubject = new Map<
-    string,
-    Array<{ id: string; session_date: string; status: AttendanceStatus }>
-  >();
-
-  for (const log of logs) {
-    let list = logsBySubject.get(log.subject_id);
-    if (!list) {
-      list = [];
-      logsBySubject.set(log.subject_id, list);
-    }
-    list.push({
-      id: log.id,
-      session_date: log.session_date,
-      status: log.status as AttendanceStatus,
-    });
-  }
-
-  return subjects.map((subject) => {
-    const subjLogs = logsBySubject.get(subject.id) ?? [];
-    let attended = 0;
-    let absent = 0;
-    for (const l of subjLogs) {
-      if (l.status === "present") attended += 1;
-      else if (l.status === "absent") absent += 1;
-    }
-    const total_held = attended + absent;
-    const percentage = total_held > 0 ? Math.round((attended / total_held) * 100) : 100;
-
-    return {
-      id: subject.id,
-      student_id: subject.student_id,
-      code: subject.code,
-      name: subject.name,
-      target_percentage: subject.target_percentage,
-      attended,
-      total_held,
-      percentage,
-      recent_logs: subjLogs.slice(0, 5),
-    };
-  });
 }
 
 export async function registerStudentAccount(
@@ -628,28 +580,398 @@ export async function logStudentAttendance(payload: {
   subject_id: string;
   status: AttendanceStatus;
   session_date?: string;
+  notes?: string | null;
 }) {
+  const parsed = attendanceLogCreateSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new BackendError(
+      parsed.error.issues[0]?.message ?? "Invalid attendance record.",
+      400,
+      "VALIDATION_ERROR"
+    );
+  }
+
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
 
-  if (!["present", "absent", "cancelled"].includes(payload.status)) {
-    throw new BackendError("Invalid attendance status.", 400, "VALIDATION_ERROR");
-  }
-
+  const input = parsed.data;
   const { data, error } = await supabase
     .from("attendance_logs")
     .insert({
       student_id: user.id,
-      subject_id: payload.subject_id,
-      status: payload.status,
-      session_date: payload.session_date || new Date().toISOString().slice(0, 10),
+      subject_id: input.subject_id,
+      status: input.status,
+      session_date: input.session_date || new Date().toISOString().slice(0, 10),
+      notes: input.notes ?? null,
     })
     .select(ATTENDANCE_LOG_COLUMNS)
     .single();
 
   if (error) throw mapPgError(error);
   return data;
+}
+
+export async function updateStudentAttendanceLog(rawBody: Record<string, unknown>) {
+  const parsed = attendanceLogUpdateSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    throw new BackendError(
+      parsed.error.issues[0]?.message ?? "Invalid attendance update.",
+      400,
+      "VALIDATION_ERROR"
+    );
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+
+  const input = parsed.data;
+  const { data, error } = await supabase
+    .from("attendance_logs")
+    .update({
+      status: input.status,
+      notes: input.notes ?? null,
+    })
+    .eq("id", input.id)
+    .eq("student_id", user.id)
+    .select(ATTENDANCE_LOG_COLUMNS)
+    .single();
+
+  if (error || !data) {
+    throw error
+      ? mapPgError(error)
+      : new BackendError("Attendance record not found.", 404, "NOT_FOUND");
+  }
+
+  return data;
+}
+
+export async function deleteStudentAttendanceLog(logId: string): Promise<void> {
+  if (!logId || !/^[0-9a-f-]{36}$/i.test(logId)) {
+    throw new BackendError("Valid attendance log ID is required.", 400, "VALIDATION_ERROR");
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+
+  const { data, error } = await supabase
+    .from("attendance_logs")
+    .delete()
+    .eq("id", logId)
+    .eq("student_id", user.id)
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    throw error
+      ? mapPgError(error)
+      : new BackendError("Attendance record not found.", 404, "NOT_FOUND");
+  }
+}
+
+export async function getCalendarPageData(): Promise<{
+  subjects: SubjectRecord[];
+  logs: AttendanceLogRecord[];
+}> {
+  const auth = await getRequestAuthContext();
+  if (!auth.configured || !auth.userId || !auth.supabase) {
+    return { subjects: [], logs: [] };
+  }
+
+  const [subjectsRes, logsRes] = await Promise.all([
+    auth.supabase
+      .from("subjects")
+      .select(SUBJECT_COLUMNS)
+      .eq("student_id", auth.userId)
+      .order("created_at", { ascending: true }),
+    auth.supabase
+      .from("attendance_logs")
+      .select(ATTENDANCE_LOG_COLUMNS)
+      .eq("student_id", auth.userId)
+      .order("session_date", { ascending: false })
+      .order("created_at", { ascending: false }),
+  ]);
+
+  if (subjectsRes.error) throw mapPgError(subjectsRes.error);
+  if (logsRes.error) throw mapPgError(logsRes.error);
+
+  const subjects = (subjectsRes.data ?? []) as SubjectRecord[];
+  const subjectMap = new Map(subjects.map((s) => [s.id, s]));
+
+  const logs: AttendanceLogRecord[] = (logsRes.data ?? []).map((row) => {
+    const subj = subjectMap.get(row.subject_id);
+    const normalizedStatus: AttendanceStatus =
+      row.status === "absent"
+        ? "absent"
+        : row.status === "holiday"
+        ? "holiday"
+        : "present";
+    return {
+      id: row.id,
+      subject_id: row.subject_id,
+      subject_code: subj?.code ?? "SUB",
+      subject_name: subj?.name ?? "Unknown Subject",
+      session_date: row.session_date,
+      status: normalizedStatus,
+      notes: row.notes ?? null,
+      created_at: row.created_at,
+    };
+  });
+
+  return { subjects, logs };
+}
+
+function normalizeTimetableRow(row: {
+  id: string;
+  student_id: string;
+  weekday: number;
+  subject_id: string | null;
+  subject_name: string;
+  entry_type: string;
+  faculty_name: string | null;
+  classroom: string | null;
+  start_time: string;
+  end_time: string;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}): TimetableEntry {
+  return {
+    ...row,
+    entry_type: row.entry_type === "break" ? "break" : "class",
+    start_time: normalizeTimeHHMM(row.start_time),
+    end_time: normalizeTimeHHMM(row.end_time),
+  };
+}
+
+export async function getTimetablePageData(): Promise<{
+  subjects: SubjectRecord[];
+  entries: TimetableEntry[];
+}> {
+  const auth = await getRequestAuthContext();
+  if (!auth.configured || !auth.userId || !auth.supabase) {
+    return { subjects: [], entries: [] };
+  }
+
+  const [subjectsRes, entriesRes] = await Promise.all([
+    auth.supabase
+      .from("subjects")
+      .select(SUBJECT_COLUMNS)
+      .eq("student_id", auth.userId)
+      .order("created_at", { ascending: true }),
+    auth.supabase
+      .from("timetable_entries")
+      .select(TIMETABLE_COLUMNS)
+      .eq("student_id", auth.userId)
+      .order("weekday", { ascending: true })
+      .order("start_time", { ascending: true }),
+  ]);
+
+  if (subjectsRes.error) throw mapPgError(subjectsRes.error);
+  if (entriesRes.error) throw mapPgError(entriesRes.error);
+
+  return {
+    subjects: (subjectsRes.data ?? []) as SubjectRecord[],
+    entries: sortTimetableEntries((entriesRes.data ?? []).map(normalizeTimetableRow)),
+  };
+}
+
+export async function getStudentTimetableEntries(): Promise<TimetableEntry[]> {
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+
+  const { data, error } = await supabase
+    .from("timetable_entries")
+    .select(TIMETABLE_COLUMNS)
+    .eq("student_id", user.id)
+    .order("weekday", { ascending: true })
+    .order("start_time", { ascending: true });
+
+  if (error) throw mapPgError(error);
+  return sortTimetableEntries((data ?? []).map(normalizeTimetableRow));
+}
+
+export async function createTimetableEntry(
+  rawBody: Record<string, unknown>
+): Promise<TimetableEntry> {
+  const parsed = timetableEntrySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    throw new BackendError(
+      parsed.error.issues[0]?.message ?? "Invalid timetable entry.",
+      400,
+      "VALIDATION_ERROR",
+      parsed.error.flatten().fieldErrors as Record<string, string[]>
+    );
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+
+  const input = parsed.data;
+
+  // Check same-day overlap before insert
+  const { data: sameDayRows, error: sameDayErr } = await supabase
+    .from("timetable_entries")
+    .select(TIMETABLE_COLUMNS)
+    .eq("student_id", user.id)
+    .eq("weekday", input.weekday);
+
+  if (sameDayErr) throw mapPgError(sameDayErr);
+
+  const overlap = findOverlappingTimetableEntry(
+    input,
+    (sameDayRows ?? []).map(normalizeTimetableRow)
+  );
+  if (overlap) {
+    throw new BackendError(
+      `Overlaps with "${overlap.subject_name}" (${overlap.start_time}–${overlap.end_time}).`,
+      409,
+      "OVERLAPPING_CLASS"
+    );
+  }
+
+  const { data, error } = await supabase
+    .from("timetable_entries")
+    .insert({
+      student_id: user.id,
+      weekday: input.weekday,
+      subject_id: input.entry_type === "break" ? null : input.subject_id,
+      subject_name: input.subject_name,
+      entry_type: input.entry_type,
+      faculty_name: input.entry_type === "break" ? null : input.faculty_name,
+      classroom: input.classroom,
+      start_time: input.start_time,
+      end_time: input.end_time,
+      notes: input.notes,
+    })
+    .select(TIMETABLE_COLUMNS)
+    .single();
+
+  if (error || !data) {
+    const msg = error?.message ?? "Unable to create timetable entry.";
+    if (msg.toLowerCase().includes("overlap")) {
+      throw new BackendError(msg, 409, "OVERLAPPING_CLASS");
+    }
+    throw mapPgError(error ?? { message: msg });
+  }
+
+  return normalizeTimetableRow(data);
+}
+
+export async function updateTimetableEntry(
+  rawBody: Record<string, unknown>
+): Promise<TimetableEntry> {
+  const id = typeof rawBody.id === "string" ? rawBody.id.trim() : "";
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) {
+    throw new BackendError("Valid timetable entry ID is required.", 400, "VALIDATION_ERROR");
+  }
+
+  const parsed = timetableEntrySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    throw new BackendError(
+      parsed.error.issues[0]?.message ?? "Invalid timetable entry.",
+      400,
+      "VALIDATION_ERROR",
+      parsed.error.flatten().fieldErrors as Record<string, string[]>
+    );
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+
+  const input = parsed.data;
+
+  const { data: sameDayRows, error: sameDayErr } = await supabase
+    .from("timetable_entries")
+    .select(TIMETABLE_COLUMNS)
+    .eq("student_id", user.id)
+    .eq("weekday", input.weekday);
+
+  if (sameDayErr) throw mapPgError(sameDayErr);
+
+  const overlap = findOverlappingTimetableEntry(
+    input,
+    (sameDayRows ?? []).map(normalizeTimetableRow),
+    id
+  );
+  if (overlap) {
+    throw new BackendError(
+      `Overlaps with "${overlap.subject_name}" (${overlap.start_time}–${overlap.end_time}).`,
+      409,
+      "OVERLAPPING_CLASS"
+    );
+  }
+
+  const { data, error } = await supabase
+    .from("timetable_entries")
+    .update({
+      weekday: input.weekday,
+      subject_id: input.entry_type === "break" ? null : input.subject_id,
+      subject_name: input.subject_name,
+      entry_type: input.entry_type,
+      faculty_name: input.entry_type === "break" ? null : input.faculty_name,
+      classroom: input.classroom,
+      start_time: input.start_time,
+      end_time: input.end_time,
+      notes: input.notes,
+    })
+    .eq("id", id)
+    .eq("student_id", user.id)
+    .select(TIMETABLE_COLUMNS)
+    .single();
+
+  if (error || !data) {
+    const msg = error?.message ?? "Timetable entry not found.";
+    if (msg.toLowerCase().includes("overlap")) {
+      throw new BackendError(msg, 409, "OVERLAPPING_CLASS");
+    }
+    throw error
+      ? mapPgError(error)
+      : new BackendError("Timetable entry not found.", 404, "NOT_FOUND");
+  }
+
+  return normalizeTimetableRow(data);
+}
+
+export async function deleteTimetableEntry(entryId: string): Promise<void> {
+  if (!entryId || !/^[0-9a-f-]{36}$/i.test(entryId)) {
+    throw new BackendError("Valid timetable entry ID is required.", 400, "VALIDATION_ERROR");
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+
+  const { data, error } = await supabase
+    .from("timetable_entries")
+    .delete()
+    .eq("id", entryId)
+    .eq("student_id", user.id)
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    throw error
+      ? mapPgError(error)
+      : new BackendError("Timetable entry not found.", 404, "NOT_FOUND");
+  }
 }

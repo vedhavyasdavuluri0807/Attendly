@@ -10,6 +10,10 @@ const migration0002 = fs.readFileSync(
   path.join(process.cwd(), "supabase/migrations/0002_attendance_tracking.sql"),
   "utf8"
 );
+const migration0003 = fs.readFileSync(
+  path.join(process.cwd(), "supabase/migrations/0003_calendar_and_timetable.sql"),
+  "utf8"
+);
 
 describe("Supabase migrations & security invariants", () => {
   it("defines separate attendly_id and college_roll_number columns and never stores password in profiles", () => {
@@ -53,5 +57,15 @@ describe("Supabase migrations & security invariants", () => {
     expect(rpcSection).not.toContain("p.email");
     expect(rpcSection).not.toContain("p.phone_number");
     expect(rpcSection).not.toContain("p.college_roll_number");
+  });
+
+  it("enforces present/absent/holiday status constraint and RLS + overlap protection for timetable_entries", () => {
+    expect(migration0003).toContain("CHECK (status IN ('present', 'absent', 'holiday'))");
+    expect(migration0003).toContain("CREATE TABLE IF NOT EXISTS public.timetable_entries");
+    expect(migration0003).toContain("ALTER TABLE public.timetable_entries ENABLE ROW LEVEL SECURITY");
+    expect(migration0003).toContain("USING (auth.uid() = student_id)");
+    expect(migration0003).toContain("WITH CHECK (auth.uid() = student_id)");
+    expect(migration0003).toContain("CONSTRAINT timetable_entries_time_order_chk CHECK (end_time > start_time)");
+    expect(migration0003).toContain("enforce_timetable_no_overlap");
   });
 });

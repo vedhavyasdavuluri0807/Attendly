@@ -54,14 +54,28 @@ export interface ProfileUpdatePayload {
   avatar_url?: string | null;
 }
 
-export type AttendanceStatus = "present" | "absent" | "cancelled";
+export type AttendanceStatus = "present" | "absent" | "holiday";
 
-export interface SubjectWithStats {
+export interface AttendanceLogRecord {
+  id: string;
+  subject_id: string;
+  subject_code: string;
+  subject_name: string;
+  session_date: string; // YYYY-MM-DD
+  status: AttendanceStatus;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface SubjectRecord {
   id: string;
   student_id: string;
   code: string;
   name: string;
   target_percentage: number;
+}
+
+export interface SubjectWithStats extends SubjectRecord {
   attended: number;
   total_held: number;
   percentage: number;
@@ -70,4 +84,22 @@ export interface SubjectWithStats {
     session_date: string;
     status: AttendanceStatus;
   }>;
+}
+
+export type TimetableEntryType = "class" | "break";
+
+export interface TimetableEntry {
+  id: string;
+  student_id: string;
+  weekday: number; // 1 (Monday) .. 6 (Saturday)
+  subject_id: string | null;
+  subject_name: string;
+  entry_type: TimetableEntryType;
+  faculty_name: string | null;
+  classroom: string | null;
+  start_time: string; // HH:MM
+  end_time: string; // HH:MM
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
 }

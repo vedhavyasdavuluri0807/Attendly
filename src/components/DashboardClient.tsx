@@ -21,7 +21,7 @@ function applyOptimisticAttendance(
   sessionDate: string
 ): SubjectWithStats {
   const attended = subject.attended + (status === "present" ? 1 : 0);
-  const total_held = subject.total_held + (status === "cancelled" ? 0 : 1);
+  const total_held = subject.total_held + (status === "holiday" ? 0 : 1);
   const percentage = total_held > 0 ? Math.round((attended / total_held) * 100) : 100;
   return {
     ...subject,
@@ -41,7 +41,7 @@ function rollbackOptimisticAttendance(
   tempLogId: string
 ): SubjectWithStats {
   const attended = Math.max(0, subject.attended - (status === "present" ? 1 : 0));
-  const total_held = Math.max(0, subject.total_held - (status === "cancelled" ? 0 : 1));
+  const total_held = Math.max(0, subject.total_held - (status === "holiday" ? 0 : 1));
   const percentage = total_held > 0 ? Math.round((attended / total_held) * 100) : 100;
   return {
     ...subject,
