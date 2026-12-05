@@ -1,22 +1,16 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { ArrowRight, GraduationCap, Hash, ShieldCheck, Sparkles, Users } from "lucide-react";
-import { ConfigWarningBanner } from "@/components/SystemStatusAlert";
-import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
+import { ConfigWarningBanner } from "@/components/ConfigWarningBanner";
+import { getMissingSupabasePublicEnvVars } from "@/lib/supabase/config";
 
-export const dynamic = "force-dynamic";
-
-export default async function HomePage() {
-  const session = await getAuthenticatedSessionState();
-  if (session.profile) {
-    redirect("/dashboard");
-  }
+export default function HomePage() {
+  const missingEnvVars = getMissingSupabasePublicEnvVars();
 
   return (
     <main className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-indigo-50/40">
       <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:py-20">
-        {!session.configured && (
-          <ConfigWarningBanner missingEnvVars={session.missingEnvVars} />
+        {missingEnvVars.length > 0 && (
+          <ConfigWarningBanner missingEnvVars={missingEnvVars} />
         )}
 
         <header className="flex items-center justify-between">

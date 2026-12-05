@@ -1,5 +1,16 @@
 import { NextResponse } from "next/server";
 
+export const PRIVATE_NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0",
+};
+
+export function privateJson<T>(data: T, status: number = 200) {
+  return NextResponse.json(data, {
+    status,
+    headers: PRIVATE_NO_STORE_HEADERS,
+  });
+}
+
 export class BackendError extends Error {
   status: number;
   code: string;
@@ -27,7 +38,7 @@ export function handleApiError(error: unknown) {
         code: error.code,
         fieldErrors: error.fieldErrors,
       },
-      { status: error.status }
+      { status: error.status, headers: PRIVATE_NO_STORE_HEADERS }
     );
   }
 
@@ -37,6 +48,6 @@ export function handleApiError(error: unknown) {
       error: message,
       code: "INTERNAL_ERROR",
     },
-    { status: 500 }
+    { status: 500, headers: PRIVATE_NO_STORE_HEADERS }
   );
 }

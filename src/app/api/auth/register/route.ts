@@ -1,5 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
-import { handleApiError } from "@/lib/backend/http";
+import { NextRequest } from "next/server";
+import { handleApiError, privateJson } from "@/lib/backend/http";
 import { registerStudentAccount } from "@/lib/backend/student-service";
 
 export async function POST(request: NextRequest) {
@@ -12,12 +12,12 @@ export async function POST(request: NextRequest) {
     const origin = request.nextUrl.origin;
     const result = await registerStudentAccount(sanitized, origin);
 
-    return NextResponse.json(
+    return privateJson(
       {
         profile: result.profile,
         requiresEmailVerification: result.requiresEmailVerification,
       },
-      { status: 201 }
+      201
     );
   } catch (error) {
     return handleApiError(error);

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen } from "@testing-library/react";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NextRequest } from "next/server";
 
 const mockCookiesGetAll = vi.fn();
 const mockRedirect = vi.fn((url: string) => {
@@ -8,6 +9,9 @@ const mockRedirect = vi.fn((url: string) => {
 });
 const mockGetUser = vi.fn();
 const mockProfileSingle = vi.fn();
+const mockSubjectsOrder = vi.fn();
+const mockLogsOrder = vi.fn();
+const mockCreateServerClient = vi.fn();
 
 vi.mock("next/headers", () => ({
   cookies: async () => ({
@@ -21,27 +25,52 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/",
 }));
 
+vi.mock("@supabase/ssr", () => ({
+  createServerClient: (...args: unknown[]) => mockCreateServerClient(...args),
+}));
+
 vi.mock("@/lib/supabase/server", () => ({
   createSupabaseServerClient: async () => ({
     auth: {
       getUser: mockGetUser,
     },
-    from: () => ({
-      select: () => ({
-        eq: () => ({
-          single: mockProfileSingle,
+    from: (table: string) => {
+      if (table === "profiles") {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: mockProfileSingle,
+            }),
+          }),
+        };
+      }
+      if (table === "subjects") {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: mockSubjectsOrder,
+            }),
+          }),
+        };
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            order: mockLogsOrder,
+          }),
         }),
-      }),
-    }),
+      };
+    },
   }),
   createSupabaseAdminClient: () => ({}),
 }));
 
 import HomePage from "@/app/page";
 import DashboardPage from "@/app/dashboard/page";
+import { middleware } from "@/middleware";
 import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
 
-describe("Homepage & SSR auth error handling", () => {
+describe("Homepage, middleware fast-path, and parallel dashboard SSR", () => {
   const origUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const origKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
@@ -50,6 +79,9 @@ describe("Homepage & SSR auth error handling", () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test-anon-key";
     mockCookiesGetAll.mockReturnValue([]);
+    mockCreateServerClient.mockReturnValue({
+      auth: { getUser: mockGetUser },
+    });
   });
 
   afterAll(() => {
@@ -57,48 +89,54 @@ describe("Homepage & SSR auth error handling", () => {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = origKey;
   });
 
-  it("renders HomePage without crashing and surfaces missing env vars when Supabase env is unset", async () => {
+  it("renders HomePage statically without crashing and surfaces missing env vars when Supabase env is unset", () => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-    const state = await getAuthenticatedSessionState();
-    expect(state.configured).toBe(false);
-    expect(state.missingEnvVars).toEqual([
-      "NEXT_PUBLIC_SUPABASE_URL",
-      "NEXT_PUBLIC_SUPABASE_ANON_KEY",
-    ]);
-
-    const jsx = await HomePage();
+    const jsx = HomePage();
     render(jsx);
 
     expect(screen.getByText(/Track your attendance with a verified campus identity/i)).toBeInTheDocument();
     expect(screen.getByText(/Supabase environment variables required/i)).toBeInTheDocument();
-    expect(mockRedirect).not.toHaveBeenCalled();
   });
 
-  it("renders HomePage cleanly for unauthenticated visitors without calling Supabase auth when no sb- cookie exists", async () => {
-    mockCookiesGetAll.mockReturnValue([{ name: "other-cookie", value: "1" }]);
+  it("skips Supabase client creation in middleware for unauthenticated visitors without sb- cookie", async () => {
+    const req = {
+      nextUrl: new URL("https://attendly-in.vercel.app/"),
+      cookies: { getAll: () => [] },
+    } as unknown as NextRequest;
+    const res = await middleware(req);
 
-    const jsx = await HomePage();
-    render(jsx);
-
-    expect(screen.getByText(/Create Student Account/i)).toBeInTheDocument();
+    expect(res.status).toBe(200);
+    expect(mockCreateServerClient).not.toHaveBeenCalled();
     expect(mockGetUser).not.toHaveBeenCalled();
-    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it("redirects authenticated users from / to /dashboard in middleware when sb- cookie is valid", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    const nextUrl = Object.assign(new URL("https://attendly-in.vercel.app/"), {
+      clone: () => new URL("https://attendly-in.vercel.app/"),
+    });
+    const req = {
+      nextUrl,
+      cookies: { getAll: () => [{ name: "sb-proj-auth-token", value: "valid" }] },
+    } as unknown as NextRequest;
+
+    const res = await middleware(req);
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toBe("https://attendly-in.vercel.app/dashboard");
   });
 
   it("recovers safely without HTTP 500 when Supabase auth throws on a stale cookie", async () => {
     mockCookiesGetAll.mockReturnValue([{ name: "sb-proj-auth-token", value: "stale" }]);
     mockGetUser.mockRejectedValue(new Error("Auth failure"));
 
-    const jsx = await HomePage();
-    render(jsx);
-
-    expect(screen.getByText(/Create Student Account/i)).toBeInTheDocument();
-    expect(mockRedirect).not.toHaveBeenCalled();
+    const state = await getAuthenticatedSessionState();
+    expect(state.profile).toBeNull();
+    expect(state.errorMessage).toBe("Auth failure");
   });
 
-  it("redirects authenticated users with a valid profile from HomePage to /dashboard", async () => {
+  it("loads DashboardPage profile, subjects, and logs in parallel with a single auth.getUser call", async () => {
     mockCookiesGetAll.mockReturnValue([{ name: "sb-proj-auth-token", value: "valid" }]);
     mockGetUser.mockResolvedValue({ data: { user: { id: "user-1" } }, error: null });
     mockProfileSingle.mockResolvedValue({
@@ -120,8 +158,23 @@ describe("Homepage & SSR auth error handling", () => {
       },
       error: null,
     });
+    mockSubjectsOrder.mockResolvedValue({
+      data: [
+        { id: "sub-1", student_id: "user-1", code: "CS301", name: "OS", target_percentage: 75 },
+      ],
+      error: null,
+    });
+    mockLogsOrder.mockResolvedValue({
+      data: [{ id: "log-1", subject_id: "sub-1", session_date: "2026-12-04", status: "present" }],
+      error: null,
+    });
 
-    await expect(HomePage()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+    const jsx = await DashboardPage();
+    render(jsx);
+
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("OS")).toBeInTheDocument();
+    expect(screen.getByTestId("attendly-id-value")).toHaveTextContent("ATD-7K92X4");
   });
 
   it("shows explicit error state on DashboardPage when authenticated user has no profile row", async () => {
@@ -131,6 +184,8 @@ describe("Homepage & SSR auth error handling", () => {
       data: null,
       error: { message: "Could not find the table 'public.profiles' in the schema cache" },
     });
+    mockSubjectsOrder.mockResolvedValue({ data: [], error: null });
+    mockLogsOrder.mockResolvedValue({ data: [], error: null });
 
     const jsx = await DashboardPage();
     render(jsx);

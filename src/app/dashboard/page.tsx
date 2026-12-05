@@ -2,13 +2,12 @@ import { redirect } from "next/navigation";
 import { AppNav } from "@/components/AppNav";
 import { DashboardClient } from "@/components/DashboardClient";
 import { ProtectedStateErrorCard } from "@/components/SystemStatusAlert";
-import { getAuthenticatedSessionState, getStudentSubjects } from "@/lib/backend/student-service";
-import type { SubjectWithStats } from "@/types/student";
+import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
 
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  const session = await getAuthenticatedSessionState();
+  const session = await getAuthenticatedSessionState({ includeDashboardSubjects: true });
 
   if (!session.configured) {
     return (
@@ -39,21 +38,11 @@ export default async function DashboardPage() {
     );
   }
 
-  let subjects: SubjectWithStats[] = [];
-  try {
-    subjects = await getStudentSubjects();
-  } catch (err) {
-    console.error(
-      "[Attendly dashboard] Failed to load subjects:",
-      err instanceof Error ? err.message : "Unknown error"
-    );
-  }
-
   return (
     <div className="min-h-screen bg-slate-50">
       <AppNav fullName={session.profile.full_name} attendlyId={session.profile.attendly_id} />
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <DashboardClient profile={session.profile} initialSubjects={subjects} />
+        <DashboardClient profile={session.profile} initialSubjects={session.subjects ?? []} />
       </main>
     </div>
   );

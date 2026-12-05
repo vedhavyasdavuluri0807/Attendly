@@ -1,23 +1,17 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { GraduationCap } from "lucide-react";
+import { ConfigWarningBanner } from "@/components/ConfigWarningBanner";
 import { LoginForm } from "@/components/LoginForm";
-import { ConfigWarningBanner } from "@/components/SystemStatusAlert";
-import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
+import { getMissingSupabasePublicEnvVars } from "@/lib/supabase/config";
 
-export const dynamic = "force-dynamic";
-
-export default async function LoginPage() {
-  const session = await getAuthenticatedSessionState();
-  if (session.profile) {
-    redirect("/dashboard");
-  }
+export default function LoginPage() {
+  const missingEnvVars = getMissingSupabasePublicEnvVars();
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12">
       <div className="w-full max-w-md space-y-6">
-        {!session.configured && (
-          <ConfigWarningBanner missingEnvVars={session.missingEnvVars} />
+        {missingEnvVars.length > 0 && (
+          <ConfigWarningBanner missingEnvVars={missingEnvVars} />
         )}
 
         <div className="flex flex-col items-center text-center">

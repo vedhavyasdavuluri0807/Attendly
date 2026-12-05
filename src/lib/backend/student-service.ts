@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { BackendError } from "@/lib/backend/http";
 import {
   getMissingSupabasePublicEnvVars,
@@ -21,6 +22,11 @@ import type {
   SubjectWithStats,
 } from "@/types/student";
 
+const PROFILE_COLUMNS =
+  "id, attendly_id, college_roll_number, email, full_name, college_name, course, branch, batch_year, current_semester, phone_number, avatar_url, created_at, updated_at";
+const SUBJECT_COLUMNS = "id, student_id, code, name, target_percentage";
+const ATTENDANCE_LOG_COLUMNS = "id, subject_id, session_date, status, created_at";
+
 function mapPgError(error: { code?: string; message?: string }): BackendError {
   const msg = error.message ?? "Database error.";
   if (
@@ -41,6 +47,64 @@ function mapPgError(error: { code?: string; message?: string }): BackendError {
     return new BackendError("Duplicate record conflict.", 409, "CONFLICT");
   }
   return new BackendError(msg, 400, "DATABASE_ERROR");
+}
+
+function buildSubjectsWithStats(
+  subjects: Array<{
+    id: string;
+    student_id: string;
+    code: string;
+    name: string;
+    target_percentage: number;
+  }>,
+  logs: Array<{
+    id: string;
+    subject_id: string;
+    session_date: string;
+    status: string;
+  }>
+): SubjectWithStats[] {
+  const logsBySubject = new Map<
+    string,
+    Array<{ id: string; session_date: string; status: AttendanceStatus }>
+  >();
+
+  for (const log of logs) {
+    let list = logsBySubject.get(log.subject_id);
+    if (!list) {
+      list = [];
+      logsBySubject.set(log.subject_id, list);
+    }
+    list.push({
+      id: log.id,
+      session_date: log.session_date,
+      status: log.status as AttendanceStatus,
+    });
+  }
+
+  return subjects.map((subject) => {
+    const subjLogs = logsBySubject.get(subject.id) ?? [];
+    let attended = 0;
+    let absent = 0;
+    for (const l of subjLogs) {
+      if (l.status === "present") attended += 1;
+      else if (l.status === "absent") absent += 1;
+    }
+    const total_held = attended + absent;
+    const percentage = total_held > 0 ? Math.round((attended / total_held) * 100) : 100;
+
+    return {
+      id: subject.id,
+      student_id: subject.student_id,
+      code: subject.code,
+      name: subject.name,
+      target_percentage: subject.target_percentage,
+      attended,
+      total_held,
+      percentage,
+      recent_logs: subjLogs.slice(0, 5),
+    };
+  });
 }
 
 export async function registerStudentAccount(
@@ -82,22 +146,25 @@ export async function registerStudentAccount(
     email: normalizedEmail,
   };
 
-  // Server-only privileged pre-checks when SUPABASE_SERVICE_ROLE_KEY is configured
+  // Run privileged pre-checks in parallel when SUPABASE_SERVICE_ROLE_KEY is configured
   if (hasServiceRoleKey()) {
     const admin = createSupabaseAdminClient();
 
-    const { data: existingRoll, error: rollErr } = await admin
-      .from("profiles")
-      .select("id")
-      .ilike("college_name", normalizedCollege)
-      .ilike("college_roll_number", normalizedRoll)
-      .limit(1);
+    const [rollCheck, emailCheck] = await Promise.all([
+      admin
+        .from("profiles")
+        .select("id")
+        .ilike("college_name", normalizedCollege)
+        .ilike("college_roll_number", normalizedRoll)
+        .limit(1),
+      admin.from("profiles").select("id").eq("email", normalizedEmail).limit(1),
+    ]);
 
-    if (rollErr) {
-      throw mapPgError(rollErr);
+    if (rollCheck.error) {
+      throw mapPgError(rollCheck.error);
     }
 
-    if (existingRoll && existingRoll.length > 0) {
+    if (rollCheck.data && rollCheck.data.length > 0) {
       throw new BackendError(
         `College Roll Number "${normalizedRoll}" is already registered for ${normalizedCollege}.`,
         409,
@@ -105,19 +172,11 @@ export async function registerStudentAccount(
       );
     }
 
-    const { data: existingEmail } = await admin
-      .from("profiles")
-      .select("id")
-      .eq("email", normalizedEmail)
-      .limit(1);
-
-    if (existingEmail && existingEmail.length > 0) {
+    if (emailCheck.data && emailCheck.data.length > 0) {
       throw new BackendError("An account with this email address already exists.", 409, "EMAIL_EXISTS");
     }
   }
 
-  // Use auth.signUp so Supabase dispatches verification email and PostgreSQL
-  // handle_new_user() trigger securely generates and permanently reserves the Attendly ID.
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.auth.signUp({
     email: normalizedEmail,
@@ -154,7 +213,7 @@ export async function registerStudentAccount(
 
   const { data: profile } = await supabase
     .from("profiles")
-    .select("*")
+    .select(PROFILE_COLUMNS)
     .eq("id", data.user.id)
     .single();
 
@@ -181,7 +240,7 @@ export async function loginStudentAccount(email: string, password: string): Prom
 
   const { data: profile, error: profileError } = await supabase
     .from("profiles")
-    .select("*")
+    .select(PROFILE_COLUMNS)
     .eq("id", data.user.id)
     .single();
 
@@ -217,9 +276,12 @@ export interface AuthenticatedSessionState {
   userId: string | null;
   profile: StudentProfile | null;
   errorMessage: string | null;
+  subjects?: SubjectWithStats[];
 }
 
-export async function getAuthenticatedSessionState(): Promise<AuthenticatedSessionState> {
+export async function getAuthenticatedSessionState(options?: {
+  includeDashboardSubjects?: boolean;
+}): Promise<AuthenticatedSessionState> {
   const missingEnvVars = getMissingSupabasePublicEnvVars();
   if (missingEnvVars.length > 0 || !isSupabaseConfigured()) {
     return {
@@ -263,9 +325,50 @@ export async function getAuthenticatedSessionState(): Promise<AuthenticatedSessi
       };
     }
 
+    if (options?.includeDashboardSubjects) {
+      const [profileRes, subjectsRes, logsRes] = await Promise.all([
+        supabase.from("profiles").select(PROFILE_COLUMNS).eq("id", user.id).single(),
+        supabase
+          .from("subjects")
+          .select(SUBJECT_COLUMNS)
+          .eq("student_id", user.id)
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("attendance_logs")
+          .select(ATTENDANCE_LOG_COLUMNS)
+          .eq("student_id", user.id)
+          .order("created_at", { ascending: false }),
+      ]);
+
+      if (profileRes.error || !profileRes.data) {
+        return {
+          configured: true,
+          missingEnvVars: [],
+          userId: user.id,
+          profile: null,
+          errorMessage:
+            profileRes.error?.message ?? "Student profile record was not found for this account.",
+        };
+      }
+
+      const subjects =
+        subjectsRes.error || logsRes.error
+          ? []
+          : buildSubjectsWithStats(subjectsRes.data ?? [], logsRes.data ?? []);
+
+      return {
+        configured: true,
+        missingEnvVars: [],
+        userId: user.id,
+        profile: profileRes.data as StudentProfile,
+        errorMessage: null,
+        subjects,
+      };
+    }
+
     const { data: profile, error: profileError } = await supabase
       .from("profiles")
-      .select("*")
+      .select(PROFILE_COLUMNS)
       .eq("id", user.id)
       .single();
 
@@ -347,7 +450,7 @@ export async function updateAuthenticatedProfile(
       avatar_url: input.avatar_url === undefined ? undefined : input.avatar_url,
     })
     .eq("id", user.id)
-    .select("*")
+    .select(PROFILE_COLUMNS)
     .single();
 
   if (error || !updated) {
@@ -411,52 +514,39 @@ export async function searchStudentsDirectory(query: string): Promise<PublicStud
   return (data ?? []) as PublicStudentDirectoryEntry[];
 }
 
-export async function getStudentSubjects(): Promise<SubjectWithStats[]> {
-  const supabase = await createSupabaseServerClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+export async function getStudentSubjects(existingAuth?: {
+  userId: string;
+  supabase: SupabaseClient;
+}): Promise<SubjectWithStats[]> {
+  let supabase = existingAuth?.supabase;
+  let userId = existingAuth?.userId;
 
-  const { data: subjects, error: subjErr } = await supabase
-    .from("subjects")
-    .select("*")
-    .eq("student_id", user.id)
-    .order("created_at", { ascending: true });
+  if (!supabase || !userId) {
+    supabase = await createSupabaseServerClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+    userId = user.id;
+  }
 
-  if (subjErr) throw mapPgError(subjErr);
+  const [subjectsRes, logsRes] = await Promise.all([
+    supabase
+      .from("subjects")
+      .select(SUBJECT_COLUMNS)
+      .eq("student_id", userId)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("attendance_logs")
+      .select(ATTENDANCE_LOG_COLUMNS)
+      .eq("student_id", userId)
+      .order("created_at", { ascending: false }),
+  ]);
 
-  const { data: logs, error: logsErr } = await supabase
-    .from("attendance_logs")
-    .select("*")
-    .eq("student_id", user.id)
-    .order("created_at", { ascending: false });
+  if (subjectsRes.error) throw mapPgError(subjectsRes.error);
+  if (logsRes.error) throw mapPgError(logsRes.error);
 
-  if (logsErr) throw mapPgError(logsErr);
-
-  return (subjects ?? []).map((subject) => {
-    const subjLogs = (logs ?? []).filter((l) => l.subject_id === subject.id);
-    const attended = subjLogs.filter((l) => l.status === "present").length;
-    const absent = subjLogs.filter((l) => l.status === "absent").length;
-    const total_held = attended + absent;
-    const percentage = total_held > 0 ? Math.round((attended / total_held) * 100) : 100;
-
-    return {
-      id: subject.id,
-      student_id: subject.student_id,
-      code: subject.code,
-      name: subject.name,
-      target_percentage: subject.target_percentage,
-      attended,
-      total_held,
-      percentage,
-      recent_logs: subjLogs.slice(0, 5).map((l) => ({
-        id: l.id,
-        session_date: l.session_date,
-        status: l.status as AttendanceStatus,
-      })),
-    };
-  });
+  return buildSubjectsWithStats(subjectsRes.data ?? [], logsRes.data ?? []);
 }
 
 export async function addStudentSubject(payload: {
@@ -489,7 +579,7 @@ export async function addStudentSubject(payload: {
       name,
       target_percentage: target,
     })
-    .select("*")
+    .select(SUBJECT_COLUMNS)
     .single();
 
   if (error) throw mapPgError(error);
@@ -519,7 +609,7 @@ export async function logStudentAttendance(payload: {
       status: payload.status,
       session_date: payload.session_date || new Date().toISOString().slice(0, 10),
     })
-    .select("*")
+    .select(ATTENDANCE_LOG_COLUMNS)
     .single();
 
   if (error) throw mapPgError(error);

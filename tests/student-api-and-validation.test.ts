@@ -123,10 +123,12 @@ describe("Server backend, validation, immutability, and Vercel readiness", () =>
 
   it("checks duplicate roll number within the same college when service-role key is present", async () => {
     process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";
-    const limitMock = vi.fn().mockResolvedValue({ data: [{ id: "existing-id" }], error: null });
-    const ilikeRollMock = vi.fn().mockReturnValue({ limit: limitMock });
+    const rollLimitMock = vi.fn().mockResolvedValue({ data: [{ id: "existing-id" }], error: null });
+    const ilikeRollMock = vi.fn().mockReturnValue({ limit: rollLimitMock });
     const ilikeCollegeMock = vi.fn().mockReturnValue({ ilike: ilikeRollMock });
-    const selectMock = vi.fn().mockReturnValue({ ilike: ilikeCollegeMock });
+    const emailLimitMock = vi.fn().mockResolvedValue({ data: [], error: null });
+    const eqEmailMock = vi.fn().mockReturnValue({ limit: emailLimitMock });
+    const selectMock = vi.fn().mockReturnValue({ ilike: ilikeCollegeMock, eq: eqEmailMock });
     mockAdminFrom.mockReturnValue({ select: selectMock });
 
     await expect(

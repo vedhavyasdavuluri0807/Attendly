@@ -1,5 +1,3 @@
-"use client";
-
 interface StudentAvatarProps {
   fullName: string;
   avatarUrl?: string | null;
@@ -20,6 +18,7 @@ export function StudentAvatar({ fullName, avatarUrl, size = "md" }: StudentAvata
       : size === "sm"
       ? "h-10 w-10 text-xs"
       : "h-14 w-14 text-base";
+  const px = size === "lg" ? 80 : size === "sm" ? 40 : 56;
 
   if (avatarUrl) {
     return (
@@ -27,6 +26,10 @@ export function StudentAvatar({ fullName, avatarUrl, size = "md" }: StudentAvata
       <img
         src={avatarUrl}
         alt={`${fullName}'s profile picture`}
+        width={px}
+        height={px}
+        loading="lazy"
+        decoding="async"
         className={`${dimensions} rounded-full border border-slate-200 object-cover bg-slate-100 shrink-0`}
       />
     );

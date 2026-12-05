@@ -29,7 +29,11 @@ export function PersonalizedGreeting({ fullName }: PersonalizedGreetingProps) {
   }, []);
 
   return (
-    <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl" data-testid="dashboard-greeting">
+    <h1
+      suppressHydrationWarning
+      className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl"
+      data-testid="dashboard-greeting"
+    >
       {formatPersonalizedGreeting(fullName, now)}
     </h1>
   );

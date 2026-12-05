@@ -34,14 +34,6 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
   const totalHeld = subjects.reduce((sum, s) => sum + s.total_held, 0);
   const overallPercentage = totalHeld > 0 ? Math.round((totalAttended / totalHeld) * 100) : 100;
 
-  async function refreshSubjects() {
-    const res = await fetch("/api/attendance", { cache: "no-store" });
-    if (res.ok) {
-      const data = await res.json();
-      setSubjects(data.subjects ?? []);
-    }
-  }
-
   async function handleAddSubject(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
@@ -62,9 +54,20 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
         setError(data.error || "Unable to add subject.");
         return;
       }
+      if (data.subject) {
+        setSubjects((prev) => [
+          ...prev,
+          {
+            ...data.subject,
+            attended: 0,
+            total_held: 0,
+            percentage: 100,
+            recent_logs: [],
+          },
+        ]);
+      }
       setNewCode("");
       setNewName("");
-      await refreshSubjects();
     } catch {
       setError("Network error while adding subject.");
     } finally {
@@ -85,12 +88,35 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
           status,
         }),
       });
+      const data = await res.json();
       if (!res.ok) {
-        const data = await res.json();
         setError(data.error || "Failed to log attendance.");
         return;
       }
-      await refreshSubjects();
+      if (data.log) {
+        setSubjects((prev) =>
+          prev.map((subject) => {
+            if (subject.id !== subjectId) return subject;
+            const attended = subject.attended + (status === "present" ? 1 : 0);
+            const total_held = subject.total_held + (status === "cancelled" ? 0 : 1);
+            const percentage = total_held > 0 ? Math.round((attended / total_held) * 100) : 100;
+            return {
+              ...subject,
+              attended,
+              total_held,
+              percentage,
+              recent_logs: [
+                {
+                  id: data.log.id,
+                  session_date: data.log.session_date,
+                  status: data.log.status,
+                },
+                ...subject.recent_logs,
+              ].slice(0, 5),
+            };
+          })
+        );
+      }
     } finally {
       setBusy(false);
     }
