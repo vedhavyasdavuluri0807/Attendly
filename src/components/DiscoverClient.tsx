@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Building2, GraduationCap, Search, Users } from "lucide-react";
 import { AttendlyIdBadge } from "@/components/AttendlyIdBadge";
 import { StudentAvatar } from "@/components/StudentAvatar";
@@ -13,6 +13,16 @@ export function DiscoverClient({ ownAttendlyId }: { ownAttendlyId: string }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const sessionCacheRef = useRef<Map<string, PublicStudentDirectoryEntry[]>>(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      sessionCacheRef.current.clear();
+    };
+  }, []);
+
   async function handleSearch(event: React.FormEvent) {
     event.preventDefault();
     const trimmed = query.trim();
@@ -21,23 +31,46 @@ export function DiscoverClient({ ownAttendlyId }: { ownAttendlyId: string }) {
       return;
     }
 
+    const cacheKey = trimmed.toUpperCase();
+    const cached = sessionCacheRef.current.get(cacheKey);
+    if (cached) {
+      setError(null);
+      setSearched(true);
+      setResults(cached);
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setError(null);
     setLoading(true);
     setSearched(true);
 
     try {
-      const response = await fetch(`/api/students/discover?q=${encodeURIComponent(trimmed)}`);
+      const response = await fetch(`/api/students/discover?q=${encodeURIComponent(trimmed)}`, {
+        signal: controller.signal,
+      });
       const data = await response.json();
       if (!response.ok) {
         setError(data.error || "Unable to search students.");
         setResults([]);
         return;
       }
-      setResults(data.students ?? []);
-    } catch {
+      const students = (data.students ?? []) as PublicStudentDirectoryEntry[];
+      sessionCacheRef.current.set(cacheKey, students);
+      setResults(students);
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
       setError("Network error while searching.");
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   }
 

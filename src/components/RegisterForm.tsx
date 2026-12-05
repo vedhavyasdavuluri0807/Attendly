@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, ImagePlus, ShieldCheck, Sparkles, X } from "lucide-react";
 
 const CURRENT_YEAR = new Date().getFullYear();
+const SEMESTER_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 export function RegisterForm() {
   const router = useRouter();
@@ -27,6 +28,12 @@ export function RegisterForm() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    return () => {
+      if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl);
+    };
+  }, [avatarPreviewUrl]);
+
   function handleAvatarUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -41,15 +48,10 @@ export function RegisterForm() {
       return;
     }
 
+    if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl);
     setAvatarFile(file);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setAvatarPreviewUrl(reader.result);
-        setError(null);
-      }
-    };
-    reader.readAsDataURL(file);
+    setAvatarPreviewUrl(URL.createObjectURL(file));
+    setError(null);
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -210,6 +212,7 @@ export function RegisterForm() {
               <button
                 type="button"
                 onClick={() => {
+                  if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl);
                   setAvatarFile(null);
                   setAvatarPreviewUrl(null);
                 }}
@@ -369,7 +372,7 @@ export function RegisterForm() {
             onChange={(e) => setCurrentSemester(e.target.value)}
             className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           >
-            {Array.from({ length: 12 }, (_, idx) => idx + 1).map((sem) => (
+            {SEMESTER_OPTIONS.map((sem) => (
               <option key={sem} value={sem}>
                 Semester {sem}
               </option>

@@ -1,29 +1,36 @@
 "use client";
 
+import { memo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { GraduationCap, LayoutDashboard, LogOut, Search, User } from "lucide-react";
+
+const NAV_ITEMS = [
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/discover", label: "Discover", icon: Search },
+  { href: "/profile", label: "Profile", icon: User },
+] as const;
 
 interface AppNavProps {
   fullName?: string;
   attendlyId?: string;
 }
 
-export function AppNav({ fullName, attendlyId }: AppNavProps) {
+export const AppNav = memo(function AppNav({ fullName, attendlyId }: AppNavProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/login");
-    router.refresh();
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+      router.replace("/login");
+    } finally {
+      setSigningOut(false);
+    }
   }
-
-  const navItems = [
-    { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/discover", label: "Discover", icon: Search },
-    { href: "/profile", label: "Profile", icon: User },
-  ];
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
@@ -37,7 +44,7 @@ export function AppNav({ fullName, attendlyId }: AppNavProps) {
           </Link>
 
           <nav className="hidden items-center gap-1 sm:flex">
-            {navItems.map((item) => {
+            {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = pathname === item.href;
               return (
@@ -71,18 +78,19 @@ export function AppNav({ fullName, attendlyId }: AppNavProps) {
           )}
           <button
             type="button"
+            disabled={signingOut}
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
           >
             <LogOut className="h-4 w-4" />
-            <span className="hidden sm:inline">Sign out</span>
+            <span className="hidden sm:inline">{signingOut ? "Signing out..." : "Sign out"}</span>
           </button>
         </div>
       </div>
 
       {/* Mobile Nav */}
       <nav className="flex items-center justify-around border-t border-slate-100 px-2 py-2 sm:hidden">
-        {navItems.map((item) => {
+        {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = pathname === item.href;
           return (
@@ -101,4 +109,4 @@ export function AppNav({ fullName, attendlyId }: AppNavProps) {
       </nav>
     </header>
   );
-}
+});

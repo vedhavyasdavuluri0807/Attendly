@@ -1,13 +1,16 @@
 import { redirect } from "next/navigation";
 import { AppNav } from "@/components/AppNav";
-import { ProfileClient } from "@/components/ProfileClient";
 import { ProtectedStateErrorCard } from "@/components/SystemStatusAlert";
-import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
+import { getRequestSessionState } from "@/lib/backend/student-service";
 
 export const dynamic = "force-dynamic";
 
-export default async function ProfilePage() {
-  const session = await getAuthenticatedSessionState();
+export default async function AuthenticatedAppLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  const session = await getRequestSessionState();
 
   if (!session.configured) {
     return (
@@ -41,9 +44,7 @@ export default async function ProfilePage() {
   return (
     <div className="min-h-screen bg-slate-50">
       <AppNav fullName={session.profile.full_name} attendlyId={session.profile.attendly_id} />
-      <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-        <ProfileClient initialProfile={session.profile} />
-      </main>
+      {children}
     </div>
   );
 }

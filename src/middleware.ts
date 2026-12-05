@@ -3,16 +3,80 @@ import { NextResponse, type NextRequest } from "next/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 const AUTH_REDIRECT_PATHS = new Set(["/", "/login", "/register"]);
+const TOKEN_REFRESH_BUFFER_MS = 60_000;
+
+function decodeBase64UrlToJson(segment: string): Record<string, unknown> | null {
+  try {
+    const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), "=");
+    const decoded = atob(padded);
+    return JSON.parse(decoded) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks whether an @supabase/ssr auth cookie contains a non-expired JWT access token.
+ * Used strictly as a performance hint to skip redundant middleware refresh calls when the
+ * token still has > 60s lifetime; Server Components and API routes still perform full
+ * server-side verification via supabase.auth.getUser().
+ */
+function hasFreshAccessTokenHint(cookies: Array<{ name: string; value: string }>): boolean {
+  const authCookies = cookies
+    .filter((c) => c.name.startsWith("sb-") && /-auth-token(\.\d+)?$/.test(c.name))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  if (authCookies.length === 0) return false;
+
+  const combined =
+    authCookies.length === 1
+      ? authCookies[0]!.value
+      : authCookies
+          .filter((c) => /\.\d+$/.test(c.name))
+          .sort((a, b) => Number(a.name.split(".").pop()) - Number(b.name.split(".").pop()))
+          .map((c) => c.value)
+          .join("");
+
+  if (!combined) return false;
+
+  try {
+    let rawJson = combined;
+    if (rawJson.startsWith("base64-")) {
+      const b64 = rawJson.slice("base64-".length).replace(/-/g, "+").replace(/_/g, "/");
+      rawJson = atob(b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), "="));
+    } else if (rawJson.startsWith("%7B") || rawJson.startsWith("%5B")) {
+      rawJson = decodeURIComponent(rawJson);
+    }
+
+    const parsed = JSON.parse(rawJson) as { access_token?: string } | [string, ...unknown[]];
+    const accessToken = Array.isArray(parsed) ? parsed[0] : parsed?.access_token;
+    if (typeof accessToken !== "string") return false;
+
+    const parts = accessToken.split(".");
+    if (parts.length !== 3) return false;
+    const payload = decodeBase64UrlToJson(parts[1]!);
+    if (!payload || typeof payload.exp !== "number") return false;
+
+    return payload.exp * 1000 > Date.now() + TOKEN_REFRESH_BUFFER_MS;
+  } catch {
+    return false;
+  }
+}
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const allCookies = request.cookies.getAll();
 
-  // Fast path: skip Supabase client creation and network calls if visitor has no auth cookie.
-  const hasSupabaseCookie = request.cookies
-    .getAll()
-    .some((cookie) => cookie.name.startsWith("sb-"));
-
+  // Fast path 1: unauthenticated visitors without sb-* cookie skip Supabase completely.
+  const hasSupabaseCookie = allCookies.some((cookie) => cookie.name.startsWith("sb-"));
   if (!hasSupabaseCookie || !isSupabaseConfigured()) {
+    return NextResponse.next({ request });
+  }
+
+  // Fast path 2: on protected app pages, skip duplicate middleware getUser() round-trip
+  // when access token is still fresh (>60s left); the Server Component still verifies via getUser().
+  if (!AUTH_REDIRECT_PATHS.has(pathname) && hasFreshAccessTokenHint(allCookies)) {
     return NextResponse.next({ request });
   }
 

@@ -1,13 +1,12 @@
 import { redirect } from "next/navigation";
-import { AppNav } from "@/components/AppNav";
-import { DashboardClient } from "@/components/DashboardClient";
+import { DiscoverClient } from "@/components/DiscoverClient";
 import { ProtectedStateErrorCard } from "@/components/SystemStatusAlert";
-import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
+import { getRequestSessionState } from "@/lib/backend/student-service";
 
 export const dynamic = "force-dynamic";
 
-export default async function DashboardPage() {
-  const session = await getAuthenticatedSessionState({ includeDashboardSubjects: true });
+export default async function DiscoverPage() {
+  const session = await getRequestSessionState();
 
   if (!session.configured) {
     return (
@@ -39,11 +38,8 @@ export default async function DashboardPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <AppNav fullName={session.profile.full_name} attendlyId={session.profile.attendly_id} />
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <DashboardClient profile={session.profile} initialSubjects={session.subjects ?? []} />
-      </main>
-    </div>
+    <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+      <DiscoverClient ownAttendlyId={session.profile.attendly_id} />
+    </main>
   );
 }

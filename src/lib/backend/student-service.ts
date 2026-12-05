@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BackendError } from "@/lib/backend/http";
@@ -279,16 +280,27 @@ export interface AuthenticatedSessionState {
   subjects?: SubjectWithStats[];
 }
 
-export async function getAuthenticatedSessionState(options?: {
-  includeDashboardSubjects?: boolean;
-}): Promise<AuthenticatedSessionState> {
+const requestCache: typeof cache =
+  typeof cache === "function"
+    ? cache
+    : (<T extends (...args: never[]) => unknown>(fn: T) => fn) as typeof cache;
+
+interface RequestAuthContext {
+  configured: boolean;
+  missingEnvVars: string[];
+  userId: string | null;
+  supabase: SupabaseClient | null;
+  errorMessage: string | null;
+}
+
+const getRequestAuthContext = requestCache(async (): Promise<RequestAuthContext> => {
   const missingEnvVars = getMissingSupabasePublicEnvVars();
   if (missingEnvVars.length > 0 || !isSupabaseConfigured()) {
     return {
       configured: false,
       missingEnvVars,
       userId: null,
-      profile: null,
+      supabase: null,
       errorMessage: `Missing or invalid Supabase environment variable(s): ${missingEnvVars.join(", ")}.`,
     };
   }
@@ -304,7 +316,7 @@ export async function getAuthenticatedSessionState(options?: {
         configured: true,
         missingEnvVars: [],
         userId: null,
-        profile: null,
+        supabase: null,
         errorMessage: null,
       };
     }
@@ -320,66 +332,8 @@ export async function getAuthenticatedSessionState(options?: {
         configured: true,
         missingEnvVars: [],
         userId: null,
-        profile: null,
+        supabase,
         errorMessage: null,
-      };
-    }
-
-    if (options?.includeDashboardSubjects) {
-      const [profileRes, subjectsRes, logsRes] = await Promise.all([
-        supabase.from("profiles").select(PROFILE_COLUMNS).eq("id", user.id).single(),
-        supabase
-          .from("subjects")
-          .select(SUBJECT_COLUMNS)
-          .eq("student_id", user.id)
-          .order("created_at", { ascending: true }),
-        supabase
-          .from("attendance_logs")
-          .select(ATTENDANCE_LOG_COLUMNS)
-          .eq("student_id", user.id)
-          .order("created_at", { ascending: false }),
-      ]);
-
-      if (profileRes.error || !profileRes.data) {
-        return {
-          configured: true,
-          missingEnvVars: [],
-          userId: user.id,
-          profile: null,
-          errorMessage:
-            profileRes.error?.message ?? "Student profile record was not found for this account.",
-        };
-      }
-
-      const subjects =
-        subjectsRes.error || logsRes.error
-          ? []
-          : buildSubjectsWithStats(subjectsRes.data ?? [], logsRes.data ?? []);
-
-      return {
-        configured: true,
-        missingEnvVars: [],
-        userId: user.id,
-        profile: profileRes.data as StudentProfile,
-        errorMessage: null,
-        subjects,
-      };
-    }
-
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select(PROFILE_COLUMNS)
-      .eq("id", user.id)
-      .single();
-
-    if (profileError || !profile) {
-      return {
-        configured: true,
-        missingEnvVars: [],
-        userId: user.id,
-        profile: null,
-        errorMessage:
-          profileError?.message ?? "Student profile record was not found for this account.",
       };
     }
 
@@ -387,7 +341,7 @@ export async function getAuthenticatedSessionState(options?: {
       configured: true,
       missingEnvVars: [],
       userId: user.id,
-      profile: profile as StudentProfile,
+      supabase,
       errorMessage: null,
     };
   } catch (err) {
@@ -397,16 +351,100 @@ export async function getAuthenticatedSessionState(options?: {
       configured: true,
       missingEnvVars: [],
       userId: null,
-      profile: null,
+      supabase: null,
       errorMessage: message,
     };
   }
+});
+
+async function fetchProfileRecord(
+  auth: RequestAuthContext
+): Promise<{ profile: StudentProfile | null; errorMessage: string | null }> {
+  if (!auth.configured || !auth.userId || !auth.supabase) {
+    return { profile: null, errorMessage: auth.errorMessage };
+  }
+
+  const { data, error } = await auth.supabase
+    .from("profiles")
+    .select(PROFILE_COLUMNS)
+    .eq("id", auth.userId)
+    .single();
+
+  if (error || !data) {
+    return {
+      profile: null,
+      errorMessage: error?.message ?? "Student profile record was not found for this account.",
+    };
+  }
+
+  return { profile: data as StudentProfile, errorMessage: null };
+}
+
+const getRequestProfileRecord = requestCache(async () => {
+  const auth = await getRequestAuthContext();
+  return fetchProfileRecord(auth);
+});
+
+export async function getAuthenticatedSessionState(options?: {
+  includeDashboardSubjects?: boolean;
+}): Promise<AuthenticatedSessionState> {
+  const auth = await getRequestAuthContext();
+  if (!auth.configured || !auth.userId || !auth.supabase) {
+    return {
+      configured: auth.configured,
+      missingEnvVars: auth.missingEnvVars,
+      userId: auth.userId,
+      profile: null,
+      errorMessage: auth.errorMessage,
+    };
+  }
+
+  if (options?.includeDashboardSubjects) {
+    const [profileResult, subjectsResult] = await Promise.all([
+      fetchProfileRecord(auth),
+      getStudentSubjects({ userId: auth.userId, supabase: auth.supabase }).catch(() => []),
+    ]);
+
+    if (!profileResult.profile) {
+      return {
+        configured: true,
+        missingEnvVars: [],
+        userId: auth.userId,
+        profile: null,
+        errorMessage: profileResult.errorMessage,
+      };
+    }
+
+    return {
+      configured: true,
+      missingEnvVars: [],
+      userId: auth.userId,
+      profile: profileResult.profile,
+      errorMessage: null,
+      subjects: subjectsResult,
+    };
+  }
+
+  const profileResult = await getRequestProfileRecord();
+  return {
+    configured: true,
+    missingEnvVars: [],
+    userId: auth.userId,
+    profile: profileResult.profile,
+    errorMessage: profileResult.errorMessage,
+  };
 }
 
 export async function getAuthenticatedProfile(): Promise<StudentProfile | null> {
   const state = await getAuthenticatedSessionState();
   return state.profile;
 }
+
+export const getRequestSessionState = getAuthenticatedSessionState;
+
+export const getRequestDashboardData = requestCache(async () =>
+  getAuthenticatedSessionState({ includeDashboardSubjects: true })
+);
 
 export async function updateAuthenticatedProfile(
   rawBody: Record<string, unknown>

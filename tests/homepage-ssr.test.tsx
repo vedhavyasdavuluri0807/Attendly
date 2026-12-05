@@ -66,7 +66,7 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 
 import HomePage from "@/app/page";
-import DashboardPage from "@/app/dashboard/page";
+import DashboardPage from "@/app/(app)/dashboard/page";
 import { middleware } from "@/middleware";
 import { getAuthenticatedSessionState } from "@/lib/backend/student-service";
 
@@ -175,6 +175,58 @@ describe("Homepage, middleware fast-path, and parallel dashboard SSR", () => {
     expect(mockGetUser).toHaveBeenCalledTimes(1);
     expect(screen.getByText("OS")).toBeInTheDocument();
     expect(screen.getByTestId("attendly-id-value")).toHaveTextContent("ATD-7K92X4");
+  });
+
+  it("skips redundant getUser in middleware on /dashboard when access token exp is still fresh", async () => {
+    const payload = Buffer.from(
+      JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 1800 })
+    ).toString("base64url");
+    const cookieVal = `base64-${Buffer.from(
+      JSON.stringify({ access_token: `hdr.${payload}.sig`, refresh_token: "rt" })
+    ).toString("base64")}`;
+
+    const req = {
+      nextUrl: new URL("https://attendly-in.vercel.app/dashboard"),
+      cookies: {
+        getAll: () => [{ name: "sb-ncdgpqxhtroymzzvbbii-auth-token", value: cookieVal }],
+      },
+    } as unknown as NextRequest;
+
+    const res = await middleware(req);
+    expect(res.status).toBe(200);
+    expect(mockCreateServerClient).not.toHaveBeenCalled();
+    expect(mockGetUser).not.toHaveBeenCalled();
+  });
+
+  it("forces middleware auth refresh when JWT access token is expired or malformed", async () => {
+    const expiredPayload = Buffer.from(
+      JSON.stringify({ exp: Math.floor(Date.now() / 1000) - 60 })
+    ).toString("base64url");
+    const expiredCookie = `base64-${Buffer.from(
+      JSON.stringify({ access_token: `hdr.${expiredPayload}.sig`, refresh_token: "rt" })
+    ).toString("base64")}`;
+
+    mockGetUser.mockResolvedValue({ data: { user: null } });
+    const req = {
+      nextUrl: new URL("https://attendly-in.vercel.app/dashboard"),
+      cookies: {
+        getAll: () => [{ name: "sb-ncdgpqxhtroymzzvbbii-auth-token", value: expiredCookie }],
+      },
+    } as unknown as NextRequest;
+
+    await middleware(req);
+    expect(mockCreateServerClient).toHaveBeenCalledTimes(1);
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects forged fresh-looking cookies in DashboardPage SSR via server-side auth.getUser", async () => {
+    mockCookiesGetAll.mockReturnValue([
+      { name: "sb-ncdgpqxhtroymzzvbbii-auth-token", value: "forged" },
+    ]);
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: { message: "Invalid JWT" } });
+
+    await expect(DashboardPage()).rejects.toThrow("NEXT_REDIRECT:/login");
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
   });
 
   it("shows explicit error state on DashboardPage when authenticated user has no profile row", async () => {
