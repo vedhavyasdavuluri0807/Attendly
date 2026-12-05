@@ -1,14 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   CalendarClock,
+  CheckCircle2,
   Clock,
   Coffee,
+  Download,
   MapPin,
   Pencil,
   Plus,
   Trash2,
+  Upload,
   UserCheck,
   X,
 } from "lucide-react";
@@ -20,17 +24,35 @@ import {
   sortTimetableEntries,
   TIMETABLE_WEEKDAYS,
 } from "@/lib/timetable";
+import { downloadTimetableExcel } from "@/lib/timetable-excel";
 import type { SubjectRecord, TimetableEntry, TimetableEntryType } from "@/types/student";
+
+const LazyTimetableExcelImporter = dynamic(
+  () => import("@/components/TimetableExcelImporter").then((m) => m.TimetableExcelImporter),
+  {
+    loading: () => (
+      <div className="h-32 animate-pulse rounded-2xl border border-indigo-200 bg-white p-6" />
+    ),
+  }
+);
 
 interface TimetableClientProps {
   initialSubjects: SubjectRecord[];
   initialEntries: TimetableEntry[];
+  studentName?: string;
 }
 
-export function TimetableClient({ initialSubjects, initialEntries }: TimetableClientProps) {
+export function TimetableClient({
+  initialSubjects,
+  initialEntries,
+  studentName,
+}: TimetableClientProps) {
   const [entries, setEntries] = useState<TimetableEntry[]>(initialEntries);
   const [viewMode, setViewMode] = useState<"weekly" | "today">("weekly");
   const [now, setNow] = useState<Date>(() => new Date());
+  const [showImporter, setShowImporter] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [importSummary, setImportSummary] = useState<string | null>(null);
 
   // Form state (supports both Add and Edit)
   const [showForm, setShowForm] = useState(false);
@@ -214,6 +236,18 @@ export function TimetableClient({ initialSubjects, initialEntries }: TimetableCl
     }
   }
 
+  async function handleExportExcel() {
+    setError(null);
+    setExporting(true);
+    try {
+      await downloadTimetableExcel(entries, studentName);
+    } catch {
+      setError("Unable to export timetable to Excel.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const visibleWeekdays =
     viewMode === "today"
       ? TIMETABLE_WEEKDAYS.filter((d) => d.value === liveStatus.todayWeekday)
@@ -261,6 +295,28 @@ export function TimetableClient({ initialSubjects, initialEntries }: TimetableCl
                 Today&apos;s Timetable
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setImportSummary(null);
+                setShowImporter((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              <Upload className="h-3.5 w-3.5 text-indigo-600" /> Import Excel
+            </button>
+
+            <button
+              type="button"
+              disabled={exporting || entries.length === 0}
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5 text-indigo-600" />{" "}
+              {exporting ? "Exporting..." : "Export Excel"}
+            </button>
 
             <button
               type="button"
@@ -330,6 +386,29 @@ export function TimetableClient({ initialSubjects, initialEntries }: TimetableCl
           </div>
         </div>
       </section>
+
+      {importSummary && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          <span>{importSummary}</span>
+        </div>
+      )}
+
+      {showImporter && (
+        <LazyTimetableExcelImporter
+          subjects={initialSubjects}
+          existingEntries={entries}
+          onClose={() => setShowImporter(false)}
+          onImported={(createdEntries, summary) => {
+            setEntries((prev) => sortTimetableEntries([...prev, ...createdEntries]));
+            setImportSummary(summary);
+            setShowImporter(false);
+          }}
+        />
+      )}
 
       {error && (
         <div

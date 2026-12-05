@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { handleApiError, privateJson } from "@/lib/backend/http";
 import {
+  createTimetableEntriesBatch,
   createTimetableEntry,
   deleteTimetableEntry,
   getStudentTimetableEntries,
@@ -19,6 +20,13 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as Record<string, unknown>;
+    if (Array.isArray(body.entries)) {
+      const result = await createTimetableEntriesBatch(
+        body.entries as Record<string, unknown>[]
+      );
+      return privateJson(result, 201);
+    }
+
     const entry = await createTimetableEntry(body);
     return privateJson({ entry }, 201);
   } catch (error) {

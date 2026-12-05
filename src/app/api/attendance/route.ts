@@ -48,13 +48,20 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === "log_attendance") {
-      const log = await logStudentAttendance({
+      const result = await logStudentAttendance({
         subject_id: body.subject_id ?? "",
         status: body.status ?? "present",
         session_date: body.session_date,
         notes: body.notes,
       });
-      return privateJson({ log }, 201);
+      return privateJson(
+        {
+          log: result.log,
+          action: result.action,
+          previous_status: result.previous_status,
+        },
+        result.action === "updated" ? 200 : 201
+      );
     }
 
     return privateJson({ error: "Invalid attendance action." }, 400);

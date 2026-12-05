@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DashboardClient } from "@/components/DashboardClient";
 import { DiscoverClient } from "@/components/DiscoverClient";
 import { ProfileClient } from "@/components/ProfileClient";
+import { formatLocalDateKey } from "@/lib/calendar";
 import type { StudentProfile, SubjectWithStats } from "@/types/student";
 
 vi.mock("next/navigation", () => ({
@@ -107,6 +108,59 @@ describe("Client interaction optimizations", () => {
       expect(screen.getByText(/Attended 4 of 5 classes/i)).toBeInTheDocument();
       expect(screen.getByText("Database error")).toBeInTheDocument();
     });
+  });
+
+  it("prevents duplicate attendance for the same subject and date and allows status correction", async () => {
+    const todayKey = formatLocalDateKey(new Date());
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            log: { id: "real-log-today", session_date: todayKey, status: "present" },
+            action: "created",
+          }),
+          { status: 201 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            log: { id: "real-log-today", session_date: todayKey, status: "absent" },
+            action: "updated",
+            previous_status: "present",
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<DashboardClient profile={sampleProfile} initialSubjects={sampleSubjects} />);
+
+    const presentButtons = screen.getAllByRole("button", { name: /Present/i });
+    const absentButtons = screen.getAllByRole("button", { name: /Absent/i });
+
+    // 1. Mark Present today
+    await act(async () => {
+      fireEvent.click(presentButtons[0]!);
+    });
+    expect(screen.getByText(/Marked today as Present\./i)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 2. Clicking Present again today is prevented client-side (0 extra API calls)
+    fireEvent.click(presentButtons[0]!);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Today is already marked present/i)).toBeInTheDocument();
+
+    // 3. Clicking Absent corrects today's status via PATCH without creating a duplicate
+    await act(async () => {
+      fireEvent.click(absentButtons[0]!);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]![1]).toMatchObject({ method: "PATCH" });
+    expect(screen.getByText(/Updated today's status to Absent\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Attended 3 of 5 classes/i)).toBeInTheDocument();
+    expect(screen.getByText("60%")).toBeInTheDocument();
   });
 
   it("caches repeated Attendly ID discovery queries in session memory", async () => {

@@ -94,6 +94,7 @@ export function buildSubjectsWithStats(
       name: subject.name,
       target_percentage: subject.target_percentage,
       attended: stats.present,
+      absent: stats.absent,
       total_held: stats.totalClasses,
       percentage: stats.percentage,
       recent_logs: subjLogs.slice(0, 5),

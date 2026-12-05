@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useDeferredValue, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { BookOpen, Building2, Hash, Plus, Search, UserCheck } from "lucide-react";
 import { AttendlyIdBadge } from "@/components/AttendlyIdBadge";
 import { PersonalizedGreeting } from "@/components/PersonalizedGreeting";
 import { StudentAvatar } from "@/components/StudentAvatar";
-import { SubjectCard } from "@/components/SubjectCard";
+import { SubjectCard, type SubjectFeedback } from "@/components/SubjectCard";
+import { formatLocalDateKey } from "@/lib/calendar";
 import type { AttendanceStatus, StudentProfile, SubjectWithStats } from "@/types/student";
 
 interface DashboardClientProps {
@@ -14,46 +15,52 @@ interface DashboardClientProps {
   initialSubjects: SubjectWithStats[];
 }
 
-function applyOptimisticAttendance(
-  subject: SubjectWithStats,
-  status: AttendanceStatus,
-  logId: string,
-  sessionDate: string
-): SubjectWithStats {
-  const attended = subject.attended + (status === "present" ? 1 : 0);
-  const total_held = subject.total_held + (status === "holiday" ? 0 : 1);
-  const percentage = total_held > 0 ? Math.round((attended / total_held) * 100) : 100;
-  return {
-    ...subject,
-    attended,
-    total_held,
-    percentage,
-    recent_logs: [{ id: logId, session_date: sessionDate, status }, ...subject.recent_logs].slice(
-      0,
-      5
-    ),
-  };
+function getTodayLog(subject: SubjectWithStats, todayKey: string) {
+  return subject.recent_logs.find((l) => l.session_date === todayKey) ?? null;
 }
 
-function rollbackOptimisticAttendance(
+function applyOptimisticAttendance(
   subject: SubjectWithStats,
-  status: AttendanceStatus,
-  tempLogId: string
+  nextStatus: AttendanceStatus,
+  tempLogId: string,
+  sessionDate: string
 ): SubjectWithStats {
-  const attended = Math.max(0, subject.attended - (status === "present" ? 1 : 0));
-  const total_held = Math.max(0, subject.total_held - (status === "holiday" ? 0 : 1));
+  const existingToday = getTodayLog(subject, sessionDate);
+  let attended = subject.attended;
+  let total_held = subject.total_held;
+
+  if (existingToday) {
+    if (existingToday.status === "present") attended = Math.max(0, attended - 1);
+    if (existingToday.status !== "holiday") total_held = Math.max(0, total_held - 1);
+  }
+
+  if (nextStatus === "present") attended += 1;
+  if (nextStatus !== "holiday") total_held += 1;
+
+  const absent = Math.max(0, total_held - attended);
   const percentage = total_held > 0 ? Math.round((attended / total_held) * 100) : 100;
+
+  const filteredLogs = subject.recent_logs.filter((l) => l.session_date !== sessionDate);
+  const updatedTodayLog = {
+    id: existingToday ? existingToday.id : tempLogId,
+    session_date: sessionDate,
+    status: nextStatus,
+  };
+
   return {
     ...subject,
     attended,
+    absent,
     total_held,
     percentage,
-    recent_logs: subject.recent_logs.filter((l) => l.id !== tempLogId),
+    recent_logs: [updatedTodayLog, ...filteredLogs].slice(0, 5),
   };
 }
 
 export function DashboardClient({ profile, initialSubjects }: DashboardClientProps) {
   const [subjects, setSubjects] = useState<SubjectWithStats[]>(initialSubjects);
+  const subjectsRef = useRef(subjects);
+  subjectsRef.current = subjects;
 
   const [newCode, setNewCode] = useState("");
   const [newName, setNewName] = useState("");
@@ -65,9 +72,14 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
   const [pendingBySubject, setPendingBySubject] = useState<
     Record<string, AttendanceStatus | undefined>
   >({});
+  const [feedbackBySubject, setFeedbackBySubject] = useState<
+    Record<string, SubjectFeedback | undefined>
+  >({});
   const [error, setError] = useState<string | null>(null);
 
-  const { totalAttended, totalHeld, overallPercentage } = useMemo(() => {
+  const todayKey = formatLocalDateKey(new Date());
+
+  const { totalAttended, totalAbsent, totalHeld, overallPercentage } = useMemo(() => {
     let attendedSum = 0;
     let heldSum = 0;
     for (const s of subjects) {
@@ -76,6 +88,7 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
     }
     return {
       totalAttended: attendedSum,
+      totalAbsent: Math.max(0, heldSum - attendedSum),
       totalHeld: heldSum,
       overallPercentage: heldSum > 0 ? Math.round((attendedSum / heldSum) * 100) : 100,
     };
@@ -115,6 +128,7 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
           {
             ...data.subject,
             attended: 0,
+            absent: 0,
             total_held: 0,
             percentage: 100,
             recent_logs: [],
@@ -132,35 +146,68 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
 
   const handleLogAttendance = useCallback(async (subjectId: string, status: AttendanceStatus) => {
     setError(null);
+    const previousSubject = subjectsRef.current.find((s) => s.id === subjectId);
+    if (!previousSubject) return;
+
+    const currentTodayKey = formatLocalDateKey(new Date());
+    const existingToday = getTodayLog(previousSubject, currentTodayKey);
+
+    // Prevent duplicate attendance submission for the same subject, date, and status
+    if (existingToday && existingToday.status === status) {
+      const altHint = status === "present" ? "Absent" : "Present";
+      setFeedbackBySubject((prev) => ({
+        ...prev,
+        [subjectId]: {
+          type: "info",
+          message: `Today is already marked ${status}. Click ${altHint} to correct it.`,
+        },
+      }));
+      return;
+    }
+
     const tempLogId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const today = new Date().toISOString().slice(0, 10);
 
     // Immediate optimistic UI update (0ms wait)
     setSubjects((prev) =>
-      prev.map((s) => (s.id === subjectId ? applyOptimisticAttendance(s, status, tempLogId, today) : s))
+      prev.map((s) =>
+        s.id === subjectId ? applyOptimisticAttendance(s, status, tempLogId, currentTodayKey) : s
+      )
     );
     setPendingBySubject((prev) => ({ ...prev, [subjectId]: status }));
+    setFeedbackBySubject((prev) => {
+      const next = { ...prev };
+      delete next[subjectId];
+      return next;
+    });
 
     try {
+      const canPatchExisting = existingToday && !existingToday.id.startsWith("optimistic-");
       const res = await fetch("/api/attendance", {
-        method: "POST",
+        method: canPatchExisting ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "log_attendance",
-          subject_id: subjectId,
-          status,
-          session_date: today,
-        }),
+        body: JSON.stringify(
+          canPatchExisting
+            ? {
+                id: existingToday.id,
+                status,
+              }
+            : {
+                action: "log_attendance",
+                subject_id: subjectId,
+                status,
+                session_date: currentTodayKey,
+              }
+        ),
       });
+
       const data = await res.json();
       if (!res.ok || !data.log) {
-        // Roll back only this specific optimistic log delta if the server rejects
-        setSubjects((prev) =>
-          prev.map((s) =>
-            s.id === subjectId ? rollbackOptimisticAttendance(s, status, tempLogId) : s
-          )
-        );
-        setError(data.error || "Failed to log attendance.");
+        setSubjects((prev) => prev.map((s) => (s.id === subjectId ? previousSubject : s)));
+        const msg = data.error || "Failed to log attendance.";
+        setFeedbackBySubject((prev) => ({
+          ...prev,
+          [subjectId]: { type: "error", message: msg },
+        }));
         return;
       }
 
@@ -171,7 +218,7 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
             ? {
                 ...s,
                 recent_logs: s.recent_logs.map((l) =>
-                  l.id === tempLogId
+                  l.session_date === currentTodayKey
                     ? {
                         id: data.log.id,
                         session_date: data.log.session_date,
@@ -183,13 +230,20 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
             : s
         )
       );
+
+      const label = status === "present" ? "Present" : status === "absent" ? "Absent" : "Holiday";
+      const verb = existingToday || data.action === "updated" ? "Updated today's status to" : "Marked today as";
+      setFeedbackBySubject((prev) => ({
+        ...prev,
+        [subjectId]: { type: "success", message: `${verb} ${label}.` },
+      }));
     } catch {
-      setSubjects((prev) =>
-        prev.map((s) =>
-          s.id === subjectId ? rollbackOptimisticAttendance(s, status, tempLogId) : s
-        )
-      );
-      setError("Network error while logging attendance.");
+      setSubjects((prev) => prev.map((s) => (s.id === subjectId ? previousSubject : s)));
+      const msg = "Network error while logging attendance.";
+      setFeedbackBySubject((prev) => ({
+        ...prev,
+        [subjectId]: { type: "error", message: msg },
+      }));
     } finally {
       setPendingBySubject((prev) => {
         const next = { ...prev };
@@ -271,7 +325,7 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
             <p className="mt-1 text-sm font-semibold text-slate-900">
               {overallPercentage}%{" "}
               <span className="font-normal text-slate-500">
-                ({totalAttended}/{totalHeld} classes)
+                ({totalAttended} Present &middot; {totalAbsent} Absent &middot; {totalHeld} total)
               </span>
             </p>
           </div>
@@ -284,7 +338,8 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
           <div>
             <h2 className="text-lg font-bold text-slate-900">Class Attendance Tracker</h2>
             <p className="text-sm text-slate-600">
-              Add your semester subjects and log attendance to stay above your target percentage.
+              Add your semester subjects and log today&apos;s attendance to stay above your target
+              percentage.
             </p>
           </div>
           {subjects.length > 0 && (
@@ -365,7 +420,9 @@ export function DashboardClient({ profile, initialSubjects }: DashboardClientPro
               <SubjectCard
                 key={subject.id}
                 subject={subject}
+                todayStatus={getTodayLog(subject, todayKey)?.status ?? null}
                 pendingStatus={pendingBySubject[subject.id]}
+                feedback={feedbackBySubject[subject.id]}
                 onLogAttendance={handleLogAttendance}
               />
             ))}

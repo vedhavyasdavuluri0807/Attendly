@@ -14,6 +14,10 @@ const migration0003 = fs.readFileSync(
   path.join(process.cwd(), "supabase/migrations/0003_calendar_and_timetable.sql"),
   "utf8"
 );
+const migration0004 = fs.readFileSync(
+  path.join(process.cwd(), "supabase/migrations/0004_attendance_daily_uniqueness.sql"),
+  "utf8"
+);
 
 describe("Supabase migrations & security invariants", () => {
   it("defines separate attendly_id and college_roll_number columns and never stores password in profiles", () => {
@@ -67,5 +71,7 @@ describe("Supabase migrations & security invariants", () => {
     expect(migration0003).toContain("WITH CHECK (auth.uid() = student_id)");
     expect(migration0003).toContain("CONSTRAINT timetable_entries_time_order_chk CHECK (end_time > start_time)");
     expect(migration0003).toContain("enforce_timetable_no_overlap");
+    expect(migration0004).toContain("attendance_logs_unique_per_subject_day");
+    expect(migration0004).toContain("UNIQUE (student_id, subject_id, session_date)");
   });
 });

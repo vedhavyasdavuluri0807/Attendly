@@ -41,7 +41,11 @@ export default async function TimetablePage() {
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-      <TimetableClient initialSubjects={subjects} initialEntries={entries} />
+      <TimetableClient
+        initialSubjects={subjects}
+        initialEntries={entries}
+        studentName={session.profile.full_name}
+      />
     </main>
   );
 }

@@ -77,6 +77,7 @@ export interface SubjectRecord {
 
 export interface SubjectWithStats extends SubjectRecord {
   attended: number;
+  absent?: number;
   total_held: number;
   percentage: number;
   recent_logs: Array<{

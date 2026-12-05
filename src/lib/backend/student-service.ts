@@ -52,6 +52,13 @@ function mapPgError(error: { code?: string; message?: string }): BackendError {
         "DUPLICATE_ROLL_NUMBER"
       );
     }
+    if (msg.includes("attendance_logs_unique_per_subject_day")) {
+      return new BackendError(
+        "Attendance is already recorded for this subject on this date.",
+        409,
+        "DUPLICATE_ATTENDANCE"
+      );
+    }
     if (msg.includes("email")) {
       return new BackendError("An account with this email address already exists.", 409, "EMAIL_EXISTS");
     }
@@ -598,20 +605,69 @@ export async function logStudentAttendance(payload: {
   if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
 
   const input = parsed.data;
+  const targetDate = input.session_date || new Date().toISOString().slice(0, 10);
+
+  // Prevent duplicate attendance records for the same student, subject, and date.
+  const { data: existingRows, error: existingErr } = await supabase
+    .from("attendance_logs")
+    .select(ATTENDANCE_LOG_COLUMNS)
+    .eq("student_id", user.id)
+    .eq("subject_id", input.subject_id)
+    .eq("session_date", targetDate)
+    .limit(1);
+
+  if (existingErr) throw mapPgError(existingErr);
+
+  const existing = existingRows?.[0];
+  if (existing) {
+    if (existing.status === input.status) {
+      throw new BackendError(
+        `Attendance for ${targetDate} is already marked as ${input.status}.`,
+        409,
+        "DUPLICATE_ATTENDANCE"
+      );
+    }
+
+    const { data: updated, error: updateErr } = await supabase
+      .from("attendance_logs")
+      .update({
+        status: input.status,
+        notes: input.notes !== undefined ? input.notes : existing.notes,
+      })
+      .eq("id", existing.id)
+      .eq("student_id", user.id)
+      .select(ATTENDANCE_LOG_COLUMNS)
+      .single();
+
+    if (updateErr || !updated) {
+      throw mapPgError(updateErr ?? { message: "Unable to update attendance record." });
+    }
+
+    return {
+      log: updated,
+      action: "updated" as const,
+      previous_status: existing.status as AttendanceStatus,
+    };
+  }
+
   const { data, error } = await supabase
     .from("attendance_logs")
     .insert({
       student_id: user.id,
       subject_id: input.subject_id,
       status: input.status,
-      session_date: input.session_date || new Date().toISOString().slice(0, 10),
+      session_date: targetDate,
       notes: input.notes ?? null,
     })
     .select(ATTENDANCE_LOG_COLUMNS)
     .single();
 
   if (error) throw mapPgError(error);
-  return data;
+  return {
+    log: data,
+    action: "created" as const,
+    previous_status: null,
+  };
 }
 
 export async function updateStudentAttendanceLog(rawBody: Record<string, unknown>) {
@@ -800,6 +856,113 @@ export async function getStudentTimetableEntries(): Promise<TimetableEntry[]> {
 
   if (error) throw mapPgError(error);
   return sortTimetableEntries((data ?? []).map(normalizeTimetableRow));
+}
+
+export async function createTimetableEntriesBatch(
+  rawEntries: Record<string, unknown>[]
+): Promise<{
+  created: TimetableEntry[];
+  failed: Array<{ index: number; error: string }>;
+}> {
+  if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
+    throw new BackendError("At least one timetable entry is required.", 400, "VALIDATION_ERROR");
+  }
+  if (rawEntries.length > 100) {
+    throw new BackendError("Cannot import more than 100 rows in a single batch.", 400, "VALIDATION_ERROR");
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new BackendError("Authentication required.", 401, "UNAUTHORIZED");
+
+  const { data: existingRows, error: existingErr } = await supabase
+    .from("timetable_entries")
+    .select(TIMETABLE_COLUMNS)
+    .eq("student_id", user.id);
+
+  if (existingErr) throw mapPgError(existingErr);
+
+  const pool = (existingRows ?? []).map(normalizeTimetableRow);
+  const validPayloads: Array<{
+    index: number;
+    row: {
+      student_id: string;
+      weekday: number;
+      subject_id: string | null;
+      subject_name: string;
+      entry_type: "class" | "break";
+      faculty_name: string | null;
+      classroom: string | null;
+      start_time: string;
+      end_time: string;
+      notes: string | null;
+    };
+  }> = [];
+  const failed: Array<{ index: number; error: string }> = [];
+
+  for (let i = 0; i < rawEntries.length; i += 1) {
+    const raw = rawEntries[i]!;
+    const parsed = timetableEntrySchema.safeParse(raw);
+    if (!parsed.success) {
+      failed.push({
+        index: i,
+        error: parsed.error.issues[0]?.message ?? "Invalid timetable entry.",
+      });
+      continue;
+    }
+
+    const input = parsed.data;
+    const overlap = findOverlappingTimetableEntry(input, pool);
+    if (overlap) {
+      failed.push({
+        index: i,
+        error: `Overlaps with "${overlap.subject_name}" (${overlap.start_time}–${overlap.end_time}).`,
+      });
+      continue;
+    }
+
+    const candidateRow = {
+      student_id: user.id,
+      weekday: input.weekday,
+      subject_id: input.entry_type === "break" ? null : input.subject_id,
+      subject_name: input.subject_name,
+      entry_type: input.entry_type,
+      faculty_name: input.entry_type === "break" ? null : input.faculty_name,
+      classroom: input.classroom,
+      start_time: input.start_time,
+      end_time: input.end_time,
+      notes: input.notes,
+    };
+
+    // Reserve inside in-memory pool so intra-batch overlaps are also rejected
+    pool.push({
+      ...candidateRow,
+      id: `batch-${i}`,
+      created_at: "",
+      updated_at: "",
+    });
+    validPayloads.push({ index: i, row: candidateRow });
+  }
+
+  if (validPayloads.length === 0) {
+    return { created: [], failed };
+  }
+
+  const { data: insertedRows, error: insertErr } = await supabase
+    .from("timetable_entries")
+    .insert(validPayloads.map((v) => v.row))
+    .select(TIMETABLE_COLUMNS);
+
+  if (insertErr) {
+    throw mapPgError(insertErr);
+  }
+
+  return {
+    created: sortTimetableEntries((insertedRows ?? []).map(normalizeTimetableRow)),
+    failed,
+  };
 }
 
 export async function createTimetableEntry(
